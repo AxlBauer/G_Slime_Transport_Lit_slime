@@ -55,33 +55,27 @@ public class SlimeAudioManager : MonoBehaviour
     // Audio source for one-shots
     private AudioSource oneShotSource;
     
-    // Track previous phase for win/lose detection
     private SlimeGameManager.GamePhase lastPhase;
-    private bool startSoundPlayed = false;
+    // Removed unused 'startSoundPlayed'
     
     void Start()
     {
-        // Find game manager if not assigned
         if (gameManager == null)
             gameManager = FindObjectOfType<SlimeGameManager>();
         
-        // Create loop sources
         droneSource = CreateLoopSource(slimeDrone, slimeDroneVolume);
         expandingSource = CreateLoopSource(playerExpanding, playerExpandingVolume);
         retreatingSource = CreateLoopSource(playerRetreating, playerRetreatingVolume);
         pushEnemySource = CreateLoopSource(playerPushingEnemy, playerPushingEnemyVolume);
         pushPlayerSource = CreateLoopSource(playerPushingPlayer, playerPushingPlayerVolume);
         
-        // Create one-shot source
         oneShotSource = gameObject.AddComponent<AudioSource>();
         oneShotSource.spatialBlend = 0f;
         oneShotSource.playOnAwake = false;
         
-        // Play game start sound
         if (gameStart != null)
         {
             oneShotSource.PlayOneShot(gameStart, gameStartVolume);
-            startSoundPlayed = true;
         }
         
         lastPhase = SlimeGameManager.GamePhase.Playing;
@@ -104,49 +98,28 @@ public class SlimeAudioManager : MonoBehaviour
         
         bool isPlaying = gameManager.phase == SlimeGameManager.GamePhase.Playing;
         
-        // === LOOPS ===
-        
-        // Drone: plays during gameplay
         UpdateLoop(droneSource, isPlaying, slimeDroneVolume);
-        
-        // Expanding: any player expanding
         UpdateLoop(expandingSource, isPlaying && gameManager.anyPlayerExpanding, playerExpandingVolume);
-        
-        // Retreating: any player retreating
         UpdateLoop(retreatingSource, isPlaying && gameManager.anyPlayerRetreating, playerRetreatingVolume);
-        
-        // Push enemy: player claiming enemy cells
         UpdateLoop(pushEnemySource, isPlaying && gameManager.playerPushingEnemy, playerPushingEnemyVolume);
-        
-        // Push player: player claiming other player cells
         UpdateLoop(pushPlayerSource, isPlaying && gameManager.playerPushingPlayer, playerPushingPlayerVolume);
         
-        // === ONE-SHOTS ===
-        
-        // Hit enemy (first contact)
         if (gameManager.playerHitEnemy && playerHitEnemy != null)
             oneShotSource.PlayOneShot(playerHitEnemy, playerHitEnemyVolume);
         
-        // Hit player (first contact)
         if (gameManager.playerHitPlayer && playerHitPlayer != null)
             oneShotSource.PlayOneShot(playerHitPlayer, playerHitPlayerVolume);
         
-        // === GAME END ===
-        
-        // Win
         if (lastPhase == SlimeGameManager.GamePhase.Playing && 
-            gameManager.phase == SlimeGameManager.GamePhase.PlayerWin)
+            gameManager.phase == SlimeGameManager.GamePhase.PlayerWin && gameWin != null)
         {
-            if (gameWin != null)
-                oneShotSource.PlayOneShot(gameWin, gameWinVolume);
+            oneShotSource.PlayOneShot(gameWin, gameWinVolume);
         }
         
-        // Lose
         if (lastPhase == SlimeGameManager.GamePhase.Playing && 
-            gameManager.phase == SlimeGameManager.GamePhase.SlimeWin)
+            gameManager.phase == SlimeGameManager.GamePhase.SlimeWin && gameLose != null)
         {
-            if (gameLose != null)
-                oneShotSource.PlayOneShot(gameLose, gameLoseVolume);
+            oneShotSource.PlayOneShot(gameLose, gameLoseVolume);
         }
         
         lastPhase = gameManager.phase;
@@ -156,10 +129,8 @@ public class SlimeAudioManager : MonoBehaviour
     {
         if (source == null || source.clip == null) return;
         
-        if (shouldPlay && !source.isPlaying)
-            source.Play();
-        else if (!shouldPlay && source.isPlaying)
-            source.Stop();
+        if (shouldPlay && !source.isPlaying) source.Play();
+        else if (!shouldPlay && source.isPlaying) source.Stop();
         
         source.volume = volume;
     }

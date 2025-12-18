@@ -1,25 +1,33 @@
 using UnityEngine;
 using System.Collections.Generic;
 
+[ExecuteAlways] // <--- This lets you see changes in Scene View without pressing Play!
 [RequireComponent(typeof(MeshFilter), typeof(MeshRenderer))]
 public class SlimeMeshGen : MonoBehaviour
 {
     [Header("Configuration")]
     public SlimeGameManager manager;
-    public int slimeID = 2; // Set this to 2 for P1, 3 for P2, 5 for Enemy, etc.
+    public int slimeID = 2; 
     
-    [Header("3D Settings")]
-    public float heightScale = 1.0f; // How "fat" the slime is
-    [Range(1, 10)] public int smoothingIterations = 4; // Higher = Smoother blobs
-    public float meshZOffset = 0f; // Push back/forward to layer slimes
+    [Header("3D Shape")]
+    public float heightScale = 1.0f; 
+    [Range(1, 10)] public int smoothingIterations = 4; // Lower = Faster
+    public float meshZOffset = 0.5f; // Push slightly in front of background
 
-    // Internal
+    [Header("Visual Quality")]
+    [Range(1, 3)] 
+    [Tooltip("Keep at 1 for best performance. 2 or 3 is heavy.")]
+    public int meshResolution = 2; // Default to 1 (Fast)
+
+    [Header("Fit Correction")]
+    [Range(0f, 30f)] public float edgeErosion = 20.0f; 
+
     private Mesh mesh;
     private List<Vector3> verts = new List<Vector3>();
     private List<int> tris = new List<int>();
     private List<Vector2> uvs = new List<Vector2>();
     
-    // Data Buffers
+    // Buffers
     private float[,] heightMap;
     private float[,] smoothMap;
 
@@ -27,122 +35,140 @@ public class SlimeMeshGen : MonoBehaviour
     {
         if (!manager) manager = FindObjectOfType<SlimeGameManager>();
         
-        mesh = new Mesh();
-        mesh.MarkDynamic(); // Optimize for frequent updates
-        GetComponent<MeshFilter>().mesh = mesh;
+        // Create mesh if missing
+        if(mesh == null) {
+            mesh = new Mesh();
+            mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32; 
+            mesh.MarkDynamic();
+            GetComponent<MeshFilter>().mesh = mesh;
+        }
         
-        // Initialize buffers
-        heightMap = new float[manager.gridWidth, manager.gridHeight];
-        smoothMap = new float[manager.gridWidth, manager.gridHeight];
+        // Init buffers
+        InitBuffers();
+    }
+
+    void OnEnable() {
+        if (!manager) manager = FindObjectOfType<SlimeGameManager>();
+        InitBuffers();
+    }
+
+    void InitBuffers() {
+        if (manager && manager.gridWidth > 0) {
+            heightMap = new float[manager.gridWidth, manager.gridHeight];
+            smoothMap = new float[manager.gridWidth, manager.gridHeight];
+        }
     }
 
     void Update()
     {
-        if (!manager || manager.grid == null) return;
+        // Safety: Don't run if things aren't ready
+        if (!manager || manager.grid == null || heightMap == null) return;
+        
+        // In Editor mode, only update occasionally to save battery/cpu
+        if (!Application.isPlaying) {
+            // Re-init if grid size changed
+            if (heightMap.GetLength(0) != manager.gridWidth) InitBuffers();
+        }
+
         GenerateMesh();
     }
 
     void GenerateMesh()
     {
-        int w = manager.gridWidth;
-        int h = manager.gridHeight;
+        int simW = manager.gridWidth;
+        int simH = manager.gridHeight;
         
-        // 1. Read Data
-        // We assume 10.8 is the world height of the screen
-        float worldHeight = 10.8f;
-        float aspect = 1.77f; 
-        
-        // Try to get exact aspect from background
-        SpriteRenderer bg = manager.GetComponentInChildren<SpriteRenderer>(); 
-        if(bg == null && GameObject.Find("Background_House")) 
-            bg = GameObject.Find("Background_House").GetComponent<SpriteRenderer>();
-        if (bg) {
-            worldHeight = bg.bounds.size.y;
-            aspect = bg.bounds.size.x / bg.bounds.size.y;
-        }
-
-        float worldWidth = worldHeight * aspect;
-        float cellW = worldWidth / w;
-        float cellH = worldHeight / h;
-        float startX = -worldWidth / 2f;
-        float startY = -worldHeight / 2f;
-
-        // 2. Build Heightmap
-        for (int x = 0; x < w; x++) {
-            for (int y = 0; y < h; y++) {
-                // Only pull height if this cell belongs to ME
+        // 1. Prepare Simulation Data
+        bool hasData = false;
+        for (int x = 0; x < simW; x++) {
+            for (int y = 0; y < simH; y++) {
                 if (manager.grid[x,y] == slimeID) {
-                    // Base height (20) + Age (thickness)
-                    float val = 20f + manager.gridThickness[x,y];
-                    heightMap[x, y] = val;
+                    heightMap[x, y] = 20f + manager.gridThickness[x,y];
+                    hasData = true;
                 } else {
                     heightMap[x, y] = 0f;
                 }
             }
         }
 
-        // 3. Smooth Heightmap (The "Blobby" Step)
-        for(int i=0; i<smoothingIterations; i++) SmoothHeights(w, h);
+        // Optimization: If no slime, clear mesh and stop
+        if (!hasData) {
+            if (mesh.vertexCount > 0) mesh.Clear();
+            return;
+        }
 
-        // 4. Build Geometry
-        verts.Clear();
-        tris.Clear();
-        uvs.Clear();
+        // 2. Smooth
+        for(int i=0; i<smoothingIterations; i++) SmoothHeights(simW, simH);
 
-        // We create vertices for every active cell, but ONLY generate triangles
-        // if the cell is visible. This removes the "Full Plane".
+        // 3. Generate Mesh
+        verts.Clear(); tris.Clear(); uvs.Clear();
+
+        // Calculate World Dimensions safely
+        float worldHeight = 10.8f;
+        float aspect = 1.77f; 
         
-        // Optimization: A Dictionary map might be cleaner, but a direct mapping is faster.
-        // We will generate a sparse mesh. 
-        // Simple approach: Iterate cells, if height > 0, generate a quad.
-        // To make it smooth (shared vertices), we need a grid of vertices.
-        
-        // Let's generate the FULL vertex grid (cheap), but only add TRIANGLES for active cells.
-        // Unused vertices will just hang out at Z=0 and be invisible without triangles.
-        
-        for (int y = 0; y < h; y++)
-        {
-            for (int x = 0; x < w; x++)
-            {
-                // Position
-                float wx = startX + (x * cellW);
-                float wy = startY + (y * cellH);
-                
-                // Z Height (Negative comes towards camera)
-                // We apply a curve (Mathf.Pow) to make it rounder like a droplet
-                float hVal = heightMap[x,y] / 255f; 
-                float z = -(Mathf.Pow(hVal, 0.5f) * heightScale); 
-                
-                verts.Add(new Vector3(wx, wy, z + meshZOffset));
-                uvs.Add(new Vector2((float)x/w, (float)y/h));
+        if (manager) {
+            SpriteRenderer bg = manager.GetComponentInChildren<SpriteRenderer>(); 
+            if(bg == null && GameObject.Find("Background_House")) 
+                bg = GameObject.Find("Background_House").GetComponent<SpriteRenderer>();
+            
+            if (bg != null) {
+                worldHeight = bg.bounds.size.y;
+                if(bg.bounds.size.y > 0) aspect = bg.bounds.size.x / bg.bounds.size.y;
             }
         }
 
-        // Generate Triangles
-        for (int y = 0; y < h - 1; y++)
+        float worldWidth = worldHeight * aspect;
+        float startX = -worldWidth / 2f;
+        float startY = -worldHeight / 2f;
+
+        int meshW = (simW - 1) * meshResolution + 1;
+        int meshH = (simH - 1) * meshResolution + 1;
+        
+        float cellW = worldWidth / (simW - 1);
+        float cellH = worldHeight / (simH - 1);
+
+        for (int y = 0; y < meshH; y++)
         {
-            for (int x = 0; x < w - 1; x++)
+            for (int x = 0; x < meshW; x++)
             {
-                // Check heights of the 4 corners
-                float h1 = heightMap[x, y];
-                float h2 = heightMap[x+1, y];
-                float h3 = heightMap[x, y+1];
-                float h4 = heightMap[x+1, y+1];
+                float simX = x / (float)meshResolution;
+                float simY = y / (float)meshResolution;
 
-                // If ALL corners are zero, don't draw this quad.
-                // This creates the cutout effect!
-                if (h1 < 1f && h2 < 1f && h3 < 1f && h4 < 1f) continue;
+                // Interpolate height
+                float hValRaw = GetHeightBilinear(simX, simY, simW, simH);
+                float erodedHeight = Mathf.Max(0, hValRaw - edgeErosion);
 
-                int i = y * w + x;
+                // Position
+                float wx = startX + (simX * cellW);
+                float wy = startY + (simY * cellH);
                 
-                // Quad Logic
-                tris.Add(i);
-                tris.Add(i + w);
-                tris.Add(i + 1);
+                // Z Curve (negative comes towards camera)
+                float hNorm = erodedHeight / 255f; 
+                float z = -(Mathf.Pow(hNorm, 0.5f) * heightScale); 
+                
+                verts.Add(new Vector3(wx, wy, z - meshZOffset));
+                uvs.Add(new Vector2(simX / simW, simY / simH));
+            }
+        }
 
-                tris.Add(i + 1);
-                tris.Add(i + w);
-                tris.Add(i + w + 1);
+        // 4. Triangles
+        for (int y = 0; y < meshH - 1; y++)
+        {
+            for (int x = 0; x < meshW - 1; x++)
+            {
+                int i = y * meshW + x;
+                
+                // Skip empty space (Optimization)
+                // We check if all 4 corners are "flat" (z close to offset)
+                if (verts[i].z > -meshZOffset - 0.01f && 
+                    verts[i+1].z > -meshZOffset - 0.01f && 
+                    verts[i+meshW].z > -meshZOffset - 0.01f &&
+                    verts[i+meshW+1].z > -meshZOffset - 0.01f) 
+                    continue;
+
+                tris.Add(i); tris.Add(i + meshW); tris.Add(i + 1);
+                tris.Add(i + 1); tris.Add(i + meshW); tris.Add(i + meshW + 1);
             }
         }
 
@@ -150,8 +176,6 @@ public class SlimeMeshGen : MonoBehaviour
         mesh.SetVertices(verts);
         mesh.SetUVs(0, uvs);
         mesh.SetTriangles(tris, 0);
-        
-        // This calculates smooth lighting normals for us
         mesh.RecalculateNormals(); 
     }
 
@@ -159,20 +183,30 @@ public class SlimeMeshGen : MonoBehaviour
     {
         for (int x = 1; x < w - 1; x++) {
             for (int y = 1; y < h - 1; y++) {
-                // Box Blur
                 float avg = (
-                    heightMap[x,y] * 2f + // Weight center more
+                    heightMap[x,y] * 4f + 
                     heightMap[x+1,y] + heightMap[x-1,y] +
-                    heightMap[x,y+1] + heightMap[x,y-1] +
-                    heightMap[x+1,y+1] + heightMap[x-1,y-1] +
-                    heightMap[x+1,y-1] + heightMap[x-1,y+1]
-                ) / 10f;
+                    heightMap[x,y+1] + heightMap[x,y-1]
+                ) / 8f;
                 smoothMap[x,y] = avg;
             }
         }
-        // Swap
-        var temp = heightMap;
-        heightMap = smoothMap;
-        smoothMap = temp;
+        var temp = heightMap; heightMap = smoothMap; smoothMap = temp;
+    }
+
+    float GetHeightBilinear(float x, float y, int w, int h)
+    {
+        int x0 = Mathf.Clamp((int)x, 0, w - 2);
+        int y0 = Mathf.Clamp((int)y, 0, h - 2);
+        int x1 = x0 + 1;
+        int y1 = y0 + 1;
+
+        float tx = x - x0;
+        float ty = y - y0;
+
+        float top = Mathf.Lerp(heightMap[x0, y0], heightMap[x1, y0], tx);
+        float bot = Mathf.Lerp(heightMap[x0, y1], heightMap[x1, y1], tx);
+
+        return Mathf.Lerp(top, bot, ty);
     }
 }
